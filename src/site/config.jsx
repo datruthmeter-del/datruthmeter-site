@@ -1,7 +1,7 @@
 import { SyllabusSection } from './syllabus.jsx';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  Page, Accent, BANDS, Img, Thermo, MeterRail, Player, MarqueeRow, ThemeSwitch, SyllabusPopup, sendfoxAction,
+  Page, Accent, BANDS, Img, Thermo, MeterRail, Player, MarqueeRow, ThemeSwitch, SyllabusPopup, hasSendfox,
   InquiryForm, POPUP_KEY, store, useScroll, useTheme, ytThumb, usePage,
 } from './kit';
 import { FillIn, Docket, TrueFalse } from './worksheets';
@@ -71,7 +71,7 @@ export function Root({ children, puck, editMode, atHome = true, ...s }) {
   }, []);
   const at = Math.min(0.9, Math.max(0.05, Number(s.popupAt || 30) / 100));
   useEffect(() => {
-    if (editing || s.popupOn !== 'yes' || !sendfoxAction(s.sendfoxUrl) || offered.current || p < at) return;
+    if (editing || s.popupOn !== 'yes' || !hasSendfox(s.sendfoxUrl) || offered.current || p < at) return;
     offered.current = true;
     setPopup(true);
   }, [p, at, editing, s.popupOn, s.sendfoxUrl]);
@@ -531,7 +531,7 @@ export function makeConfig(photoField = (label) => ({ type: 'text', label })) {
         phoneLink: text('Menu button on phones: link'),
         socials: list('Social links (hero and footer)', linkItem, { label: '', link: 'https://' }, (x) => x.label || 'Link'),
         contactEmail: text('Contact email'),
-        sendfoxUrl: area('SendFox form: paste the legacy embed code or the form address (SendFox > Grow > Forms > Get embed code > Copy legacy code). Sign-up box and pop-up stay off until this is set.'),
+        sendfoxUrl: area('SendFox form: paste the embed code from SendFox (Grow > Forms > Get embed code). Sign-up box and pop-up stay off until this is set.'),
         popupOn: yesNo('Show The Syllabus pop-up'),
         popupAt: { type: 'number', label: 'Pop-up appears after this % of the page', min: 5, max: 90 },
         popupKicker: text('Pop-up small line'),
