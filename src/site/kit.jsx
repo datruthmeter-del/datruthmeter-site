@@ -223,30 +223,66 @@ export function MarqueeRow({ words }) {
 }
 
 /* ---------- The Syllabus signup ----------
-   One form for the section and the pop-up. With a SendFox form URL set (Site settings in
-   the editor) it posts straight to SendFox (their embed form fields: first_name, email). */
+   One form for the section and the pop-up. Site settings > SendFox form takes either the form
+   address (https://sendfox.com/form/xxxx/yyyy) or the whole legacy embed code SendFox gives
+   (Grow > Forms > Get embed code > Copy legacy code); we pull the address out of it.
+   Fields match SendFox's embed: first_name, email, and the a_password honeypot. We post the way
+   SendFox's own form.js does (XHR, X-Requested-With) so the visitor stays on the page; if that
+   request cannot be made, the form falls back to a normal post to SendFox. */
+
+export function sendfoxAction(raw = '') {
+  const m = String(raw).match(/https:\/\/sendfox\.com\/form\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+/);
+  return m ? m[0] : '';
+}
 
 export const POPUP_KEY = 'dtm-syllabus-popup';
 
 export function SyllabusForm({ compact = false, button = 'Get The Syllabus', onDone }) {
-  const { sendfoxUrl } = usePage();
-  const [sent, setSent] = useState(false);
-  const live = Boolean(sendfoxUrl);
-  if (sent) {
+  const { sendfoxUrl, editing } = usePage();
+  const action = sendfoxAction(sendfoxUrl);
+  const [state, setState] = useState('idle'); // idle | sending | done
+  const [error, setError] = useState('');
+  const live = Boolean(action);
+
+  if (!live && !editing) {
+    return <p className="mono text-[11px] text-paper/60">Sign-ups for The Syllabus open soon.</p>;
+  }
+  if (state === 'done') {
     return (
       <p className="display text-3xl text-red" role="status">
-        {live ? 'You are on the list.' : 'Preview only. Once SendFox is connected, this adds you to The Syllabus.'}
+        {live ? 'You are on the list. Check your email to confirm.' : 'Preview only. Paste the SendFox form in Site settings to switch this on.'}
       </p>
     );
   }
+
+  async function submit(e) {
+    e.preventDefault();
+    if (!live) { setState('done'); onDone?.(); return; }
+    const form = e.currentTarget;
+    setState('sending');
+    setError('');
+    let res;
+    try {
+      res = await fetch(action, { method: 'POST', body: new FormData(form), headers: { 'X-Requested-With': 'XMLHttpRequest', Accept: 'application/json' } });
+    } catch {
+      form.submit(); // the browser blocked the request: send them to SendFox the plain way
+      return;
+    }
+    if (res.ok) { setState('done'); onDone?.(); return; }
+    let msg = 'That did not go through. Please try again.';
+    try {
+      const j = await res.json();
+      const first = j && j.errors && Object.values(j.errors).flat()[0];
+      if (first) msg = String(first);
+      else if (j && j.message) msg = String(j.message);
+    } catch { /* keep the plain message */ }
+    setError(msg);
+    setState('idle');
+  }
+
   return (
-    <form
-      action={live ? sendfoxUrl : undefined}
-      method={live ? 'post' : undefined}
-      target={live ? '_blank' : undefined}
-      onSubmit={(e) => { if (!live) e.preventDefault(); setSent(true); onDone?.(); }}
-      className={`grid gap-3 ${compact ? '' : 'sm:grid-cols-[1fr_1.3fr_auto]'}`}
-    >
+    <form action={action || undefined} method="post" onSubmit={submit}
+      className={`grid gap-3 ${compact ? '' : 'sm:grid-cols-[1fr_1.3fr_auto]'}`}>
       <label className="block">
         <span className="sr-only">First name</span>
         <input name="first_name" autoComplete="given-name" placeholder="First name"
@@ -257,7 +293,13 @@ export function SyllabusForm({ compact = false, button = 'Get The Syllabus', onD
         <input name="email" type="email" required autoComplete="email" placeholder="you@school.org"
           className="w-full border border-paper/25 bg-transparent px-4 py-3 font-[family-name:var(--font-mono)] text-sm outline-none placeholder:text-paper/45 focus:border-red" />
       </label>
-      <button className="display bg-red px-7 py-3 text-xl text-cream hover:bg-blood">{button}</button>
+      <div style={{ position: 'absolute', left: '-5000px' }} aria-hidden="true">
+        <input type="text" name="a_password" tabIndex={-1} defaultValue="" autoComplete="off" />
+      </div>
+      <button disabled={state === 'sending'} className="display bg-red px-7 py-3 text-xl text-cream hover:bg-blood disabled:opacity-60">
+        {state === 'sending' ? 'Sending…' : button}
+      </button>
+      {error && <p className={`text-sm text-red ${compact ? '' : 'sm:col-span-3'}`} role="alert">{error}</p>}
     </form>
   );
 }
