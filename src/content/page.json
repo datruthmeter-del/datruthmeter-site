@@ -43,7 +43,7 @@
         }
       ],
       "contactEmail": "datruthmeter@gmail.com",
-      "sendfoxUrl": "",
+      "sendfoxUrl": "<script src=\"https://cdn.sendfox.com/js/embed.js\" data-form=\"1jn9nz\" data-api=\"https://sendfox.com\" async></script>",
       "popupOn": "yes",
       "popupAt": 30,
       "popupKicker": "Monthly · by email",

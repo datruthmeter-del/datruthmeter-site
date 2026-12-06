@@ -223,53 +223,146 @@ export function MarqueeRow({ words }) {
 }
 
 /* ---------- The Syllabus signup ----------
-   One form for the section and the pop-up. With a SendFox form URL set (Site settings in
-   the editor) it posts straight to SendFox (their embed form fields: first_name, email). */
+   One form for the section and the pop-up. Site settings > SendFox form takes whatever SendFox
+   gives: the one-line embed (<script ... data-form="slug">), the legacy embed code, or the bare
+   form address. With a slug we read the form's public settings the way SendFox's embed.js does
+   (GET {api}/embed/forms/{slug}: action, fields, reCAPTCHA), then post in place with SendFox's
+   fields (email, first_name when the form has it, a_password honeypot, g-recaptcha-response),
+   so the visitor never leaves the page. If the browser blocks that request, the form falls back
+   to a plain post to SendFox. SendFox only serves the settings to its allowed embed domains. */
+
+export function parseSendfox(raw = '') {
+  const str = String(raw);
+  const action = (str.match(/https:\/\/sendfox\.com\/form\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+/) || [''])[0];
+  const slug = (str.match(/data-form=["']?([A-Za-z0-9_-]+)/) || [])[1] || '';
+  const api = ((str.match(/data-api=["']?(https:\/\/[^"'\s>]+)/) || [])[1] || 'https://sendfox.com').replace(/\/+$/, '');
+  return { action, slug, api };
+}
+export const hasSendfox = (raw) => { const f = parseSendfox(raw); return Boolean(f.action || f.slug); };
+
+const sfConfigs = {};
+function loadSendfox(raw) {
+  const { action, slug, api } = parseSendfox(raw);
+  if (!slug) return Promise.resolve(action ? { action, fields: null, recaptcha: null } : null);
+  const key = `${api}|${slug}`;
+  sfConfigs[key] ||= fetch(`${api}/embed/forms/${encodeURIComponent(slug)}`)
+    .then((r) => (r.ok ? r.json() : null))
+    .then((c) => (c && c.action ? c : action ? { action, fields: null, recaptcha: null } : null))
+    .catch(() => (action ? { action, fields: null, recaptcha: null } : null));
+  return sfConfigs[key];
+}
+
+function useSendfox(raw) {
+  const [conf, setConf] = useState(undefined); // undefined = loading, null = not available
+  useEffect(() => {
+    let on = true;
+    setConf(undefined);
+    loadSendfox(raw).then((c) => on && setConf(c));
+    return () => { on = false; };
+  }, [raw]);
+  return conf;
+}
+
+let recaptchaScript;
+function recaptchaToken(siteKey) {
+  recaptchaScript ||= new Promise((ok, fail) => {
+    const el = document.createElement('script');
+    el.src = `https://www.google.com/recaptcha/api.js?render=${encodeURIComponent(siteKey)}`;
+    el.onload = () => ok(window.grecaptcha);
+    el.onerror = (e) => { recaptchaScript = null; el.remove(); fail(e); };
+    document.head.appendChild(el);
+  });
+  const token = recaptchaScript.then((g) => new Promise((ok, fail) => g.ready(() => g.execute(siteKey, { action: 'embedded_form' }).then(ok, fail))));
+  const timeout = new Promise((ok) => setTimeout(() => ok(null), 8000));
+  return Promise.race([token.catch(() => null), timeout]);
+}
 
 export const POPUP_KEY = 'dtm-syllabus-popup';
 
 export function SyllabusForm({ compact = false, button = 'Get The Syllabus', onDone }) {
-  const { sendfoxUrl } = usePage();
-  const [sent, setSent] = useState(false);
-  const live = Boolean(sendfoxUrl);
-  if (sent) {
+  const { sendfoxUrl, editing } = usePage();
+  const conf = useSendfox(sendfoxUrl);
+  const [state, setState] = useState('idle'); // idle | sending | done
+  const [error, setError] = useState('');
+  const live = Boolean(conf && conf.action);
+
+  if (conf === null && !editing) {
+    return <p className="mono text-[11px] text-paper/60">Sign-ups for The Syllabus open soon.</p>;
+  }
+  if (state === 'done') {
     return (
       <p className="display text-3xl text-red" role="status">
-        {live ? 'You are on the list.' : 'Preview only. Once SendFox is connected, this adds you to The Syllabus.'}
+        {live ? 'You are on the list. Watch your inbox.' : 'Preview only. Paste the SendFox form in Site settings to switch this on.'}
       </p>
     );
   }
+  const askName = !conf || !conf.fields || conf.fields.some((f) => f.name === 'first_name');
+
+  async function submit(e) {
+    e.preventDefault();
+    if (!live) { if (conf === null) { setState('done'); onDone?.(); } return; }
+    const form = e.currentTarget;
+    setState('sending');
+    setError('');
+    if (conf.recaptcha && conf.recaptcha.enabled && conf.recaptcha.siteKey) {
+      const t = await recaptchaToken(conf.recaptcha.siteKey);
+      if (t) form.elements['g-recaptcha-response'].value = t;
+    }
+    let res;
+    try {
+      res = await fetch(conf.action, { method: 'POST', body: new FormData(form), headers: { 'X-Requested-With': 'XMLHttpRequest' } });
+    } catch {
+      form.submit(); // the browser blocked the request: send them to SendFox the plain way
+      return;
+    }
+    if (res.ok) { setState('done'); onDone?.(); return; }
+    let msg = res.status === 429 ? 'Too many sign-ups from this device right now. Please try again later.' : 'That did not go through. Please try again.';
+    try {
+      const j = await res.json();
+      const first = j && j.errors && Object.values(j.errors).flat()[0];
+      if (first) msg = String(first);
+    } catch { /* keep the plain message */ }
+    setError(msg);
+    setState('idle');
+  }
+
   return (
-    <form
-      action={live ? sendfoxUrl : undefined}
-      method={live ? 'post' : undefined}
-      target={live ? '_blank' : undefined}
-      onSubmit={(e) => { if (!live) e.preventDefault(); setSent(true); onDone?.(); }}
-      className={`grid gap-3 ${compact ? '' : 'sm:grid-cols-[1fr_1.3fr_auto]'}`}
-    >
-      <label className="block">
-        <span className="sr-only">First name</span>
-        <input name="first_name" autoComplete="given-name" placeholder="First name"
-          className="w-full border border-paper/25 bg-transparent px-4 py-3 font-[family-name:var(--font-mono)] text-sm outline-none placeholder:text-paper/45 focus:border-red" />
-      </label>
+    <form action={live ? conf.action : undefined} method="post" onSubmit={submit}
+      className={`grid gap-3 ${compact ? '' : askName ? 'sm:grid-cols-[1fr_1.3fr_auto]' : 'sm:grid-cols-[1fr_auto]'}`}>
+      {askName && (
+        <label className="block">
+          <span className="sr-only">First name</span>
+          <input name="first_name" autoComplete="given-name" placeholder="First name"
+            className="w-full border border-paper/25 bg-transparent px-4 py-3 font-[family-name:var(--font-mono)] text-sm outline-none placeholder:text-paper/45 focus:border-red" />
+        </label>
+      )}
       <label className="block">
         <span className="sr-only">Email</span>
         <input name="email" type="email" required autoComplete="email" placeholder="you@school.org"
           className="w-full border border-paper/25 bg-transparent px-4 py-3 font-[family-name:var(--font-mono)] text-sm outline-none placeholder:text-paper/45 focus:border-red" />
       </label>
-      <button className="display bg-red px-7 py-3 text-xl text-cream hover:bg-blood">{button}</button>
+      <div style={{ position: 'absolute', left: '-5000px' }} aria-hidden="true">
+        <input type="text" name="a_password" tabIndex={-1} defaultValue="" autoComplete="off" />
+        <input type="hidden" name="g-recaptcha-response" defaultValue="" />
+      </div>
+      <button disabled={state === 'sending' || conf === undefined} className="display bg-red px-7 py-3 text-xl text-cream hover:bg-blood disabled:opacity-60">
+        {state === 'sending' ? 'Sending…' : button}
+      </button>
+      {error && <p className={`text-sm text-red ${compact ? '' : 'sm:col-span-full'}`} role="alert">{error}</p>}
     </form>
   );
 }
 
 export function SyllabusPopup({ show, onClose, kicker, title, body }) {
+  const { sendfoxUrl } = usePage();
+  const conf = useSendfox(sendfoxUrl);
   useEffect(() => {
     if (!show) return undefined;
     const k = (e) => e.key === 'Escape' && onClose();
     window.addEventListener('keydown', k);
     return () => window.removeEventListener('keydown', k);
   }, [show, onClose]);
-  if (!show) return null;
+  if (!show || !conf) return null;
   return (
     <div className="pop-in fixed bottom-4 right-3 z-[75] w-[calc(100%-1.5rem)] max-w-sm border border-paper/25 bg-ink p-6 shadow-2xl sm:right-6" role="dialog" aria-label={title}>
       <div className="flex items-start justify-between gap-4">
